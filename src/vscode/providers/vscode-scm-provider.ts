@@ -13,6 +13,7 @@ import type { JjService } from '../../core/jj-service';
 import type { JjStatusEntry } from '../../core/jj-types';
 import { ScmModel, type ScmSnapshot } from '../../core/scm-model';
 import { createJjResourceState, type JjResourceState } from '../../core/scm-resource-state';
+import { computeRevisionSignatures, diffRevisionSignatures } from '../../core/scm-revision-signatures';
 import { getRepoRelativePath, type Uri } from '../../core/uri-utils';
 import type { LoggerChannel } from '../../utils/output-channel';
 import { VsCodeDecorationProvider } from './vscode-decoration-provider';
@@ -29,6 +30,8 @@ export class VsCodeScmProvider implements vscode.Disposable {
     private _lastKnownCommitId = '';
     /** Whether the latest snapshot was built while this repository was focused. */
     private _snapshotFocused = false;
+    /** Revision → commit id from the previous render, used to skip no-op diff reloads. */
+    private _revisionSignatures = new Map<string, string>();
     private readonly _diffTabCleaner: DiffTabCleaner;
 
     public readonly scmModel: ScmModel;
@@ -235,8 +238,18 @@ export class VsCodeScmProvider implements vscode.Disposable {
 
         this.decorationProvider.updateScmAndTrackedStatus(decorationMap);
 
-        this.viewFileSystemProvider?.invalidateCache();
-        this.editProvider?.invalidateCache();
+        // Only reload virtual files whose revision was actually rewritten. Notifying every
+        // tracked URI on each snapshot made open diff editors flash while nothing had changed.
+        const signatures = computeRevisionSignatures(snapshot);
+        const changedRevisions = diffRevisionSignatures(this._revisionSignatures, signatures);
+        this._revisionSignatures = signatures;
+        const scope = {
+            root: this.repo.rootUri.fsPath,
+            knownRevisions: new Set(signatures.keys()),
+            changedRevisions,
+        };
+        this.viewFileSystemProvider?.invalidateCache(scope);
+        this.editProvider?.invalidateCache(scope);
 
         await this._diffTabCleaner.closeInvalidDiffEditors();
     }

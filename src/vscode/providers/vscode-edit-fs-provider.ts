@@ -7,6 +7,7 @@ import * as vscode from 'vscode';
 import { type JjEditFsService, parseEditUri } from '../../core/jj-edit-fs-service';
 import type { JjRepository } from '../../core/jj-repository';
 import { Uri } from '../../core/uri-utils';
+import type { InvalidationScope } from '../../core/virtual-fs-uri-tracker';
 import { getErrorMessage } from '../../utils/error-utils';
 
 export { parseEditUri };
@@ -47,8 +48,8 @@ export class VsCodeEditFsProvider implements vscode.FileSystemProvider, vscode.D
         return new vscode.Disposable(() => disposable.dispose());
     }
 
-    invalidateCache(): void {
-        this.service.invalidateCache();
+    invalidateCache(scope?: InvalidationScope): void {
+        this.service.invalidateCache(scope);
     }
 
     stat(uri: vscode.Uri): vscode.FileStat {

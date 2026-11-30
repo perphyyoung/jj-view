@@ -5,7 +5,21 @@
 
 import { type Disposable, type Event, EventEmitter } from './host/events';
 import type { JjRepositoryManager } from './jj-repository-manager';
-import { Uri } from './uri-utils';
+import { getRevisionFromUri, Uri } from './uri-utils';
+
+/**
+ * Narrows change notifications to the files whose content can have changed. Without it every
+ * tracked URI is reported on each repository refresh, which reloads open diff editors even
+ * when their content is identical.
+ */
+export interface InvalidationScope {
+    /** Only notify URIs belonging to this repository root. */
+    root?: string;
+    /** Revisions whose content is derived from the current snapshot. */
+    knownRevisions?: ReadonlySet<string>;
+    /** Revisions rewritten since the previous snapshot. */
+    changedRevisions?: ReadonlySet<string>;
+}
 
 /**
  * Manages URI access tracking, reference-counted file watchers,
@@ -58,7 +72,7 @@ export class VirtualFsUriTracker implements Disposable {
         this._watchedUris.set(key, count);
     }
 
-    fireChangeEvents(extraUris: readonly Uri[] = []): Uri[] {
+    fireChangeEvents(extraUris: readonly Uri[] = [], scope?: InvalidationScope): Uri[] {
         if (this._isDisposed) {
             return [];
         }
@@ -73,9 +87,13 @@ export class VirtualFsUriTracker implements Disposable {
         for (const uriStr of urisToNotify) {
             try {
                 const uri = Uri.parse(uriStr);
-                if (this._repositoryManager.getRepositoryForUri(uri)) {
-                    changedUris.push(uri);
+                if (!this._repositoryManager.getRepositoryForUri(uri)) {
+                    continue;
                 }
+                if (scope && !this._matchesScope(uri, scope)) {
+                    continue;
+                }
+                changedUris.push(uri);
             } catch {
                 // Ignore malformed URIs
             }
@@ -84,6 +102,21 @@ export class VirtualFsUriTracker implements Disposable {
             this._onDidChangeFile.fire(changedUris);
         }
         return changedUris;
+    }
+
+    private _matchesScope(uri: Uri, scope: InvalidationScope): boolean {
+        if (scope.root) {
+            const repo = this._repositoryManager.getRepositoryForUri(uri);
+            if (!repo || repo.rootUri.fsPath !== scope.root) {
+                return false;
+            }
+        }
+        const revision = getRevisionFromUri(uri);
+        // Unclassifiable URIs (e.g. "view file at revision") keep the old, always-refresh behaviour.
+        if (!revision || !scope.knownRevisions?.has(revision)) {
+            return true;
+        }
+        return scope.changedRevisions?.has(revision) ?? false;
     }
 
     fireDirectChangeEvents(uris: readonly Uri[]): void {

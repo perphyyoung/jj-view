@@ -8,7 +8,7 @@ import type { Disposable, Event } from './host/events';
 import type { JjRepository } from './jj-repository';
 import type { JjRepositoryManager } from './jj-repository-manager';
 import { decodeJjViewQuery, type FileStatLike, getFsPathFromUri, type Uri } from './uri-utils';
-import { VirtualFsUriTracker } from './virtual-fs-uri-tracker';
+import { type InvalidationScope, VirtualFsUriTracker } from './virtual-fs-uri-tracker';
 
 export type { FileStatLike };
 
@@ -46,13 +46,16 @@ export class JjViewFsService implements Disposable {
     /**
      * Clear the cache and return all known and watched URIs that were affected.
      */
-    invalidateCache(): Uri[] {
+    invalidateCache(scope?: InvalidationScope): Uri[] {
         if (this._isDisposed) {
             return [];
         }
-        this._cacheGeneration++;
-        void this._diffCache.clear();
-        return this._uriTracker.fireChangeEvents();
+        const changedUris = this._uriTracker.fireChangeEvents([], scope);
+        if (changedUris.length > 0) {
+            this._cacheGeneration++;
+            void this._diffCache.clear();
+        }
+        return changedUris;
     }
 
     stat(_uri: Uri): FileStatLike {

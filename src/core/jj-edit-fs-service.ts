@@ -8,7 +8,7 @@ import type { Disposable, Event } from './host/events';
 import type { JjRepository } from './jj-repository';
 import type { JjRepositoryManager } from './jj-repository-manager';
 import { type FileStatLike, getFsPathFromUri, getUriParams, Uri } from './uri-utils';
-import { VirtualFsUriTracker } from './virtual-fs-uri-tracker';
+import { type InvalidationScope, VirtualFsUriTracker } from './virtual-fs-uri-tracker';
 
 export interface JjEditFsPendingWrite {
     revision: string;
@@ -98,12 +98,15 @@ export class JjEditFsService implements Disposable {
         this._uriTracker.dispose();
     }
 
-    invalidateCache(): Uri[] {
+    invalidateCache(scope?: InvalidationScope): Uri[] {
         if (this._isDisposed) {
             return [];
         }
-        this._writeVersion++;
-        return this._uriTracker.fireChangeEvents();
+        const changedUris = this._uriTracker.fireChangeEvents([], scope);
+        if (changedUris.length > 0) {
+            this._writeVersion++;
+        }
+        return changedUris;
     }
 
     stat(_uri: Uri): FileStatLike {

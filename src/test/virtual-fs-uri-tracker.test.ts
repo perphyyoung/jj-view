@@ -6,7 +6,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { JjRepository } from '../core/jj-repository';
 import type { JjRepositoryManager } from '../core/jj-repository-manager';
-import { Uri } from '../core/uri-utils';
+import { encodeJjViewQuery, getRevisionFromUri, Uri } from '../core/uri-utils';
 import { VirtualFsUriTracker } from '../core/virtual-fs-uri-tracker';
 import { createMock } from './test-utils';
 
@@ -15,11 +15,28 @@ import { createMock } from './test-utils';
  * `getRepositoryForUri` could say "inside" or "outside". A stub is enough here.
  */
 const root = Uri.file('/repo').fsPath;
+const otherRoot = Uri.file('/other').fsPath;
 
 const manager = createMock<JjRepositoryManager>({
-    getRepositoryForUri: (uri: Uri) =>
-        uri.fsPath.toLowerCase().startsWith(root.toLowerCase()) ? ({} as JjRepository) : undefined,
+    getRepositoryForUri: (uri: Uri) => {
+        const fsPath = uri.fsPath.toLowerCase();
+        if (fsPath.startsWith(root.toLowerCase())) {
+            return { rootUri: Uri.file(root) } as JjRepository;
+        }
+        if (fsPath.startsWith(otherRoot.toLowerCase())) {
+            return { rootUri: Uri.file(otherRoot) } as JjRepository;
+        }
+        return undefined;
+    },
 });
+
+function diffUri(fsPath: string, base: string): Uri {
+    return Uri.from({
+        scheme: 'jj-view',
+        path: fsPath,
+        fragment: encodeJjViewQuery({ mode: 'diff', base, side: 'left' }),
+    });
+}
 
 describe('VirtualFsUriTracker', () => {
     let tracker: VirtualFsUriTracker;
@@ -114,5 +131,23 @@ describe('VirtualFsUriTracker', () => {
     it('filters out URIs that do not belong to any registered repository', () => {
         tracker.recordAccess(Uri.file('/outside/non-existent-repo/file.txt'));
         expect(tracker.fireChangeEvents().length).toBe(0);
+    });
+
+    it('notifies changed revisions only within the scoped repository', () => {
+        const changed = diffUri(Uri.file(`${root}/changed.txt`).fsPath, 'aaa');
+        const unchanged = diffUri(Uri.file(`${root}/unchanged.txt`).fsPath, 'bbb');
+        const unknownRevision = diffUri(Uri.file(`${root}/unknown.txt`).fsPath, 'zzz');
+        const otherRepo = diffUri(Uri.file(`${otherRoot}/ignored.txt`).fsPath, 'aaa');
+        for (const uri of [changed, unchanged, unknownRevision, otherRepo]) {
+            tracker.recordAccess(uri);
+        }
+
+        const notified = tracker.fireChangeEvents([], {
+            root,
+            knownRevisions: new Set(['aaa', 'bbb']),
+            changedRevisions: new Set(['aaa']),
+        });
+
+        expect(notified.map((uri) => getRevisionFromUri(uri)).sort()).toEqual(['aaa', 'zzz']);
     });
 });
