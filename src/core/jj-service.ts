@@ -71,6 +71,8 @@ const READ_TIMEOUT_MS = 2 * ONE_MINUTE;
 const UPLOAD_TIMEOUT_MS = 6 * ONE_MINUTE;
 /** Default upper bound for `whenIdle()`: callers would rather retry than queue behind a long write. */
 const DEFAULT_IDLE_TIMEOUT_MS = 300;
+/** `jj diffedit` can lose a race against another jj process; one short retry is enough. */
+const DIFF_WARM_RETRY_DELAY_MS = 150;
 
 declare global {
     var __JJ_VIEW_COMMAND_HOOK__: ((command: string, args: string[], durationMs: number) => void) | undefined;
@@ -839,7 +841,16 @@ export class JjService {
         if (force) {
             await this._diffCache.delete(revision);
         }
-        return this._diffCache.getOrFetch(revision, () => this._warmDiffCache(revision));
+        try {
+            return await this._diffCache.getOrFetch(revision, () => this._warmDiffCache(revision));
+        } catch (err: unknown) {
+            // `jj diffedit` runs alongside the user's (or agent's) jj commands and can fail on a
+            // lock / stale working copy. Retry once with a fresh temp dir rather than letting the
+            // caller render an empty diff that never recovers.
+            this.logger.debug(`getDiffForRevision retry ${revision}: ${String(err)}`);
+            await new Promise((resolve) => setTimeout(resolve, DIFF_WARM_RETRY_DELAY_MS));
+            return this._diffCache.getOrFetch(revision, () => this._warmDiffCache(revision));
+        }
     }
 
     private async _warmDiffCache(revision: string): Promise<{ tempDir: string; expires: number }> {

@@ -169,9 +169,15 @@ export class JjEditFsService implements Disposable {
             }
         }
 
-        const content = await repo.jj.getFileContent(filePath, revision);
-        debugEdit(`read branch=jj rev=${revision} out=${fingerprint(content)}`);
-        return new TextEncoder().encode(content);
+        try {
+            const content = await repo.jj.getFileContent(filePath, revision);
+            debugEdit(`read branch=jj rev=${revision} out=${fingerprint(content)}`);
+            return new TextEncoder().encode(content);
+        } catch (err: unknown) {
+            // Retry on the next snapshot instead of leaving the editor unavailable.
+            this._uriTracker.markUncertain(uri);
+            throw err;
+        }
     }
 
     async writeFile(uri: Uri, content: Uint8Array): Promise<void> {

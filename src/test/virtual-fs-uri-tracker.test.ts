@@ -150,4 +150,23 @@ describe('VirtualFsUriTracker', () => {
 
         expect(notified.map((uri) => getRevisionFromUri(uri)).sort()).toEqual(['aaa', 'zzz']);
     });
+
+    it('retries uncertain URIs on the next refresh regardless of scope', () => {
+        const uncertain = diffUri(Uri.file(`${root}/uncertain.txt`).fsPath, 'bbb');
+        tracker.recordAccess(uncertain);
+        tracker.markUncertain(uncertain);
+
+        const scope = {
+            root,
+            knownRevisions: new Set(['aaa', 'bbb']),
+            changedRevisions: new Set(['aaa']),
+        };
+
+        // The failed read is advertised even though its revision signature did not change.
+        expect(tracker.fireChangeEvents([], scope).map((uri) => getRevisionFromUri(uri))).toEqual(['bbb']);
+
+        // One retry per refresh: a healthy re-read must not keep notifying.
+        tracker.recordAccess(uncertain);
+        expect(tracker.fireChangeEvents([], scope)).toEqual([]);
+    });
 });

@@ -50,10 +50,12 @@ export class JjViewFsService implements Disposable {
         if (this._isDisposed) {
             return [];
         }
+        // Drop cached content even when nothing is notified: a failed read must not keep
+        // serving empty bytes once the repository is responsive again.
+        void this._diffCache.clear();
         const changedUris = this._uriTracker.fireChangeEvents([], scope);
         if (changedUris.length > 0) {
             this._cacheGeneration++;
-            void this._diffCache.clear();
         }
         return changedUris;
     }
@@ -84,10 +86,13 @@ export class JjViewFsService implements Disposable {
         try {
             const query = decodeJjViewQuery(uri);
             if (query.mode === 'revision') {
-                return await this._readRevisionContent(repo, filePath, query.revision);
+                return await this._readRevisionContent(uri, repo, filePath, query.revision);
             }
             return await this._readDiffContent(repo, filePath, query.base, query.side);
         } catch (err: unknown) {
+            // A concurrent jj command can make the read fail transiently. Remember the URI so
+            // the next snapshot re-reads it instead of leaving an empty editor behind.
+            this._uriTracker.markUncertain(uri);
             this._repositoryManager.outputChannel.debug(
                 `[JjViewFsService] Failed to read URI ${uri.toString()}: ${String(err)}`,
             );
@@ -95,11 +100,17 @@ export class JjViewFsService implements Disposable {
         }
     }
 
-    private async _readRevisionContent(repo: JjRepository, filePath: string, revision: string): Promise<Uint8Array> {
+    private async _readRevisionContent(
+        uri: Uri,
+        repo: JjRepository,
+        filePath: string,
+        revision: string,
+    ): Promise<Uint8Array> {
         try {
             const content = await repo.jj.getFileContent(filePath, revision);
             return new TextEncoder().encode(content);
         } catch (err: unknown) {
+            this._uriTracker.markUncertain(uri);
             this._repositoryManager.outputChannel.debug(
                 `[JjViewFsService] Failed to read revision file ${filePath}@${revision}: ${String(err)}`,
             );

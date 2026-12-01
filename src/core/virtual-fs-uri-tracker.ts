@@ -31,6 +31,8 @@ export class VirtualFsUriTracker implements Disposable {
 
     private readonly _knownUris = new Set<string>();
     private readonly _watchedUris = new Map<string, number>();
+    /** URIs whose last read failed; they are retried on the next refresh regardless of scope. */
+    private readonly _uncertainUris = new Set<string>();
     private _isDisposed = false;
 
     constructor(private readonly _repositoryManager: JjRepositoryManager) {}
@@ -72,6 +74,14 @@ export class VirtualFsUriTracker implements Disposable {
         this._watchedUris.set(key, count);
     }
 
+    /** Marks a URI whose content could not be read; the next refresh re-reads it. */
+    markUncertain(uri: Uri): void {
+        if (this._isDisposed) {
+            return;
+        }
+        this._uncertainUris.add(uri.toString());
+    }
+
     fireChangeEvents(extraUris: readonly Uri[] = [], scope?: InvalidationScope): Uri[] {
         if (this._isDisposed) {
             return [];
@@ -79,6 +89,7 @@ export class VirtualFsUriTracker implements Disposable {
         const urisToNotify = new Set<string>([
             ...this._knownUris,
             ...this._watchedUris.keys(),
+            ...this._uncertainUris,
             ...extraUris.map((u) => u.toString()),
         ]);
         this._knownUris.clear();
@@ -90,7 +101,8 @@ export class VirtualFsUriTracker implements Disposable {
                 if (!this._repositoryManager.getRepositoryForUri(uri)) {
                     continue;
                 }
-                if (scope && !this._matchesScope(uri, scope)) {
+                const isUncertain = this._uncertainUris.has(uriStr);
+                if (scope && !this._matchesScope(uri, scope, isUncertain)) {
                     continue;
                 }
                 changedUris.push(uri);
@@ -100,16 +112,23 @@ export class VirtualFsUriTracker implements Disposable {
         }
         if (changedUris.length > 0) {
             this._onDidChangeFile.fire(changedUris);
+            // One retry per refresh: if the re-read fails again it re-marks the URI itself.
+            for (const uri of changedUris) {
+                this._uncertainUris.delete(uri.toString());
+            }
         }
         return changedUris;
     }
 
-    private _matchesScope(uri: Uri, scope: InvalidationScope): boolean {
+    private _matchesScope(uri: Uri, scope: InvalidationScope, isUncertain = false): boolean {
         if (scope.root) {
             const repo = this._repositoryManager.getRepositoryForUri(uri);
             if (!repo || repo.rootUri.fsPath !== scope.root) {
                 return false;
             }
+        }
+        if (isUncertain) {
+            return true;
         }
         const revision = getRevisionFromUri(uri);
         // Unclassifiable URIs (e.g. "view file at revision") keep the old, always-refresh behaviour.
@@ -141,6 +160,7 @@ export class VirtualFsUriTracker implements Disposable {
         this._isDisposed = true;
         this._knownUris.clear();
         this._watchedUris.clear();
+        this._uncertainUris.clear();
         this._onDidChangeFile.dispose();
     }
 }
